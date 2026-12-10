@@ -269,6 +269,10 @@ svg.emo{width:1.15em;height:1.15em;vertical-align:-.22em;display:inline-block;fl
 
 /* simulated competitors are labelled as such */
 .cpu{font-style:normal;font-size:10px;font-weight:700;background:#e8def5;color:#6a4b8a;border-radius:6px;padding:1px 5px;margin-left:4px;vertical-align:middle}
+
+#tip:empty{display:none}
+/* phones: the tutorial tip sits just under the board instead of over its top row */
+@media (max-aspect-ratio:1/1){ #tip{top:calc(100% + 6px);left:2%;right:2%;font-size:14px;padding:8px 12px} }
 </style></head>
 <body><div id="app">
 <div id="bg"></div>
@@ -1802,6 +1806,7 @@ const BV = (() => {
   let W = 0, H = 0, dpr = 1, cell = 40, ox = 0, oy = 0, st = null, theme = { tint: 330 };
   const sprites = new Map(), view = { jelly: [], lock: [], choc: [], hole: [], portals: [], belt: [], frost: [], blk: [], marmS: {}, chests: [] }; const chestHitAt = {};
   const tweens = [], parts = [], fxs = [], texts = [];
+  const FISH = { fly: 760, stagger: 110 };
   let shake = 0, sel = -1, cursor = -1, hint = null, markers = [], last = performance.now(), flash = 0;
   const sleep = (ms) => new Promise(r => setTimeout(r, ms * (save.set.reduce ? 0.5 : 1)));
 
@@ -2075,6 +2080,9 @@ const BV = (() => {
 
   async function doWave(e) {
     const origin = e.fx.find(f => f.r !== undefined);
+    // fish targets pop only when their fish lands
+    const fishAt = {}; let fishEnd = 0;
+    for (const f of e.fx) if (f.k === 'fish') { f.max = FISH.fly + FISH.stagger * f.targets.length + 300; f.targets.forEach((t, k) => { const d = FISH.fly + k * FISH.stagger; fishAt[t] = Math.max(fishAt[t] || 0, d); fishEnd = Math.max(fishEnd, d); }); burst(px(f.c), py(f.r), '#bfe9ff', 22, 300); }
     SSAudio.X.pop(e.lvl, e.cleared.length);
     if (e.cleared.length >= 8 || e.lvl >= 2) shake = Math.max(shake, Math.min(10, 2 + e.lvl * 1.6 + e.cleared.length * .25)); // big clears and deep cascades rattle the board
     let big = false;
@@ -2099,7 +2107,7 @@ const BV = (() => {
     for (const cl of e.cleared) {
       const sp = sprites.get(cl.id); if (!sp) continue;
       const [r, c] = rc(cl.i);
-      const d = origin ? Math.min(320, Math.hypot(c - origin.c, r - origin.r) * 26) : Math.random() * 40;
+      const d = fishAt[cl.i] !== undefined ? fishAt[cl.i] - 40 : origin ? Math.min(320, Math.hypot(c - origin.c, r - origin.r) * 26) : Math.random() * 40;
       sx += c; sy += r; n++;
       setTimeout(() => {
         burst(px(c), py(r), cl.c >= 0 ? PAL[cl.c][1] : '#fff', cl.s ? 14 : 7, 240);
@@ -2129,7 +2137,7 @@ const BV = (() => {
       const w = words[Math.min(words.length - 1, e.lvl - 2)]; hooks.banner && hooks.banner(w); SSAudio.X.praise();
       shake = Math.max(shake, 4 + e.lvl);
     }
-    if (big) await sleep(420); else await sleep(e.fx.length ? 340 : 230);
+    if (big) await sleep(Math.max(420, fishEnd + 200)); else await sleep(Math.max(e.fx.length ? 340 : 230, fishEnd + 200));
   }
 
   async function teleAnim(sp, m) {
@@ -2355,12 +2363,31 @@ const BV = (() => {
         }
         cx.shadowBlur = 0; cx.globalAlpha = 1;
       } else if (f.k === 'fish') {
-        const q = Math.min(1, p * 1.6), img = sprite(f.col >= 0 ? f.col : 0, SP.F, false), sz = cell * .7;
-        cx.globalAlpha = Math.min(1, a * 2.5);
-        for (const t of f.targets) {
-          const tx = px(t % 9), ty = py((t / 9) | 0), x0 = px(f.c), y0 = py(f.r), x = x0 + (tx - x0) * q, y = y0 + (ty - y0) * q - Math.sin(q * Math.PI) * cell * .8;
-          cx.save(); cx.translate(x, y); if (tx < x0) cx.scale(-1, 1); cx.rotate(Math.sin(now / 60) * .25); cx.drawImage(img, -sz / 2, -sz / 2, sz, sz); cx.restore();
-        }
+        // each fish leaps up out of the board, arcs high, then dives onto its target with a splash
+        const img = sprite(f.col >= 0 ? f.col : 0, SP.F, false), x0 = px(f.c), y0 = py(f.r);
+        f.hit = f.hit || [];
+        f.targets.forEach((t, k) => {
+          const u = Math.max(0, Math.min(1, (f.life - k * FISH.stagger) / FISH.fly));
+          if (u <= 0) return;
+          const tx = px(t % 9), ty = py((t / 9) | 0), side = (k % 2 ? 1 : -1) * cell * (1.2 + k * .5);
+          const cxp = Math.max(ox + cell * .5, Math.min(ox + cell * 8.5, (x0 + tx) / 2 + side)), cyp = Math.max((4 * (oy + cell * .45) - y0 - ty) / 2, Math.min(y0, ty) - cell * (3 + k * .6)); // peak stays on the board
+          const at = (v) => [(1 - v) * (1 - v) * x0 + 2 * (1 - v) * v * cxp + v * v * tx, (1 - v) * (1 - v) * y0 + 2 * (1 - v) * v * cyp + v * v * ty];
+          if (u < 1) {
+            for (let g = 6; g >= 1; g--) { // sparkling trail
+              const v = u - g * .035; if (v <= 0) continue; const [gx, gy] = at(v);
+              cx.globalAlpha = (1 - g / 7) * .7; cx.fillStyle = g % 2 ? '#fff' : PAL[f.col >= 0 ? f.col : 0][1];
+              cx.beginPath(); cx.arc(gx, gy, cell * (.13 - g * .014), 0, 7); cx.fill();
+            }
+            const [x, y] = at(u), [x2, y2] = at(Math.min(1, u + .02)), sz = cell * (.75 + Math.sin(u * Math.PI) * .55);
+            cx.globalAlpha = 1; cx.save(); cx.translate(x, y);
+            const ang = Math.atan2(y2 - y, x2 - x); cx.rotate(ang); if (Math.abs(ang) > Math.PI / 2) cx.scale(1, -1);
+            cx.rotate(Math.sin(f.life / 45) * .18); // tail wiggle
+            cx.drawImage(img, -sz / 2, -sz / 2, sz, sz); cx.restore();
+          } else if (!f.hit[k]) {
+            f.hit[k] = 1; burst(tx, ty, '#bfe9ff', 16, 260); burst(tx, ty, '#fff', 10, 200); addFx({ k: 'ring', x: tx, y: ty, max: 380 });
+            SSAudio.X.pop(1, 3); shake = Math.max(shake, 3);
+          }
+        });
         cx.globalAlpha = 1;
       } else if (f.k === 'wheel') {
         const q = Math.min(1, p * 1.8), x = px(f.c) + (px(f.tc) - px(f.c)) * q, y = py(f.r) + (py(f.tr) - py(f.r)) * q, img = sprite(-4, SP.C, false), sz = cell * 1.1;
@@ -2729,7 +2756,7 @@ async function confirmPlacing() {
   g.st.ev.length = 0; BV.setMarkers([]); g.busy = true;
   Core.applyStartBoosters(g.st, g.markers);
   await BV.play(g.st.ev.splice(0));
-  g.busy = false; updHud(); armHint();
+  g.busy = false; updHud(); if (g.tut) tutStep(0); else armHint();
 }
 function markerTap(i) {
   const g = game, st = g.st;
@@ -2774,7 +2801,7 @@ function updHud() {
   $('lvlName').textContent = g.opts.royale ? `Royale · Round ${g.opts.round}` : `Level ${g.id}`;
   const tier = LV.TIERS[g.lvl.tier]; $('tierChip').textContent = tier.name; $('tierChip').style.background = tier.color; $('mechChips').innerHTML = (g.lvl.mech || []).map(m => `<span class="chip" style="background:#3b1a4f;font-size:12px">${MECH[m][0]} ${MECH[m][1]}</span>`).join('');
   if ($('mv').textContent !== String(st.moves)) bump($('mv')); $('mv').textContent = st.moves; $('mv').classList.toggle('low', st.moves <= 5); g.shownScore = g.shownScore !== undefined ? g.shownScore : st.score; updScore(); renderGoals(Core.goalStatus(st));
-  $('bst').innerHTML = ['hammer', 'switch', 'brush'].map(k => `<button class="bst ${g.mode === k ? 'on' : ''}" data-a="boost" data-v="${k}"><em>${BOOST[k][0]}</em>${k === 'switch' ? 'Switch' : BOOST[k][1].split(' ')[0]}${(save.inv[k] || 0) > 0 ? `<span class="n">${save.inv[k]}</span>` : `<span class="n" style="background:#ffb02e">🪙${BOOST[k][3]}</span>`}</button>`).join('');
+  $('bst').innerHTML = ['hammer', 'switch', 'brush'].map(k => `<button class="bst ${g.mode === k ? 'on' : ''}" data-a="boost" data-v="${k}"><em>${BOOST[k][0]}</em>${{ hammer: 'Mallet', switch: 'Switch', brush: 'Stripe' }[k]}${(save.inv[k] || 0) > 0 ? `<span class="n">${save.inv[k]}</span>` : `<span class="n" style="background:#ffb02e">🪙${BOOST[k][3]}</span>`}</button>`).join('');
 }
 
 /* ---------- keyboard: arrows move a cursor, Enter or Space picks a candy, an arrow then swaps it ---------- */
@@ -2860,7 +2887,7 @@ function toggleBooster(k) {
 const TUT = ['Swap two neighbouring candies to line up 3 of the same shape.', 'Nice! Line up 4 to make a striped candy — it blasts a whole row or column.', 'Match 5 in a row for a rainbow drop, or an L / T shape for a wrapped candy.', 'Clear the goal before your moves run out. You can do it!'];
 function tutStep(n) {
   const g = game; if (!g || !g.tut) return;
-  const t = $('tip'); if (n >= TUT.length) { g.tut = false; save.tut = true; persist(); t.classList.add('hidden'); return; }
+  const t = $('tip'); if (!(n >= 0) || n >= TUT.length || !TUT[n]) { g.tut = false; save.tut = true; persist(); t.classList.add('hidden'); return; }
   t.textContent = TUT[n]; t.classList.remove('hidden'); g.tutN = n;
   const ms = Core.legalMoves(g.st); let best = ms[0], bv = -1;
   for (const m of ms) { const c = Core.clone(g.st, 5); Core.swap(c, m[0], m[1]); if (c.score > bv) { bv = c.score; best = m; } }
@@ -2868,7 +2895,7 @@ function tutStep(n) {
 }
 function afterMove() {
   const g = game; updHud();
-  if (g.tut && !g.st.over) { const n = g.tutN + 1; if (n >= TUT.length) { tutStep(n); } else { tutStep(n); } return; }
+  if (g.tut && !g.st.over) { const n = (g.tutN === undefined ? -1 : g.tutN) + 1; if (n >= TUT.length) { tutStep(n); } else { tutStep(n); } return; }
   if (g.tut) { g.tut = false; save.tut = true; persist(); $('tip').classList.add('hidden'); }
   if (g.st.over === 'win') return winFlow();
   if (g.st.over === 'fail') return failFlow();
